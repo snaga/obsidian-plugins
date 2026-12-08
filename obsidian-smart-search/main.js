@@ -123,12 +123,12 @@ const DEFAULT_UNIFIED_PROMPT = `あなたは情報検索（Information Retrieval
 【入力情報】:
 {{input}}`;
 
+const FIXED_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
 const DEFAULT_SETTINGS = {
     provider: 'ai-studio', // 'ai-studio' (個人・API Key) または 'vertex-ai' (会社・Google Cloud ADC)
     geminiApiKey: '',
-    geminiModel: 'gemini-3.5-flash-lite',
     vertexProjectId: '',
-    vertexModel: 'gemini-3.5-flash-lite',
     promptTemplate: '',
     limit: 20,
     autoRefresh: true,
@@ -357,7 +357,7 @@ class SmartSearchView extends ItemView {
         }
 
         const token = await this.getGcloudAccessToken();
-        const model = s.vertexModel || 'gemini-1.5-flash';
+        const model = FIXED_GEMINI_MODEL;
         const projectId = s.vertexProjectId.trim();
 
         // 🌐 Vertex AI Dedicated Endpoint (locations/global 固定)
@@ -448,7 +448,7 @@ class SmartSearchView extends ItemView {
 
         // 📦 AI Studio Request Payload
         const requestBody = {
-            model: s.geminiModel || 'gemini-3.5-flash-lite',
+            model: FIXED_GEMINI_MODEL,
             input: prompt
         };
 
@@ -1062,19 +1062,6 @@ class SmartSearchSettingTab extends PluginSettingTab {
                         })
                 );
 
-            new Setting(containerEl)
-                .setName('Vertex モデル ID')
-                .setDesc('Vertex AI で使用するモデル ID を指定します（エンドポイントは global aiplatform.googleapis.com に固定）。')
-                .addText((text) =>
-                    text
-                        .setPlaceholder('gemini-1.5-flash')
-                        .setValue(this.plugin.settings.vertexModel || 'gemini-1.5-flash')
-                        .onChange(async (val) => {
-                            this.plugin.settings.vertexModel = val.trim();
-                            await this.plugin.saveSettings();
-                        })
-                );
-
             // ADC Status hint
             const hintBox = containerEl.createDiv({ attr: { style: 'padding: 8px 12px; background: var(--background-secondary); border-left: 3px solid var(--interactive-accent); border-radius: var(--radius-s); font-size: 12px; margin-bottom: 16px;' } });
             hintBox.createEl('strong', { text: 'ℹ️ ADC（Application Default Credentials）によるキーレス認証:' });
@@ -1097,20 +1084,11 @@ class SmartSearchSettingTab extends PluginSettingTab {
                             await this.plugin.saveSettings();
                         })
                 );
-
-            new Setting(containerEl)
-                .setName('Gemini モデル')
-                .setDesc('クエリ拡張に使用する AI Studio のモデルを指定します。')
-                .addText((text) =>
-                    text
-                        .setPlaceholder('gemini-3.5-flash-lite')
-                        .setValue(this.plugin.settings.geminiModel || 'gemini-3.5-flash-lite')
-                        .onChange(async (val) => {
-                            this.plugin.settings.geminiModel = val.trim();
-                            await this.plugin.saveSettings();
-                        })
-                );
         }
+
+        new Setting(containerEl)
+            .setName('使用モデル (固定)')
+            .setDesc('AI Studio / Vertex AI ともに高速かつ軽量な Gemini 3.5 Flash Lite (gemini-3.5-flash-lite) が固定で使用されます。');
 
         // ===== 📝 Unified System Prompt =====
         containerEl.createEl('h3', { text: '📝 システムプロンプト設定' });
