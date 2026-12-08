@@ -31,6 +31,7 @@
 // =========================================================================
 
 const { Plugin, PluginSettingTab, Setting, Modal, Notice, requestUrl, SecretComponent } = require('obsidian');
+const cp = require('child_process');
 
 // =========================================================================
 // 1. Confirmation & Manual Editing Modal
@@ -257,17 +258,21 @@ class TagConfirmModal extends Modal {
         this.engineBadgeEl.className = 'st-tag-badge system1';
         this.engineBadgeEl.style.display = 'inline-flex';
       } else {
-        // System 2 (Gemini Flash Lite) フォールバック
+        // System 2 (Gemini / Vertex AI) フォールバック
+        const isVertex = this.plugin.settings.provider === 'vertex-ai';
+        const providerLabel = isVertex ? 'Vertex AI' : 'Gemini';
+        const providerIcon = isVertex ? '🏢' : '✨';
+
         this.statusBoxEl.className = 'st-status-box loading';
-        this.statusBoxEl.setText('✨ First-Classタグに完全適合なし。System 2: Google Gemini 3.5 Flash Lite で新規タグを生成中...');
+        this.statusBoxEl.setText(`${providerIcon} First-Classタグに完全適合なし。System 2: ${providerLabel} (gemini-3.5-flash-lite) で新規タグを生成中...`);
 
         const geminiTags = await this.plugin.callGeminiFallback(this.metadata);
-        this.reasoningEngine = 'Gemini';
+        this.reasoningEngine = providerLabel;
         this.afterTags = geminiTags.length > 0 ? geminiTags : ['Research'];
         this.statusBoxEl.className = 'st-status-box success';
-        this.statusBoxEl.setText('✨ Gemini 3.5 Flash Lite (System 2) 生成完了: 新規タグ提案');
+        this.statusBoxEl.setText(`${providerIcon} ${providerLabel} 3.5 Flash Lite (System 2) 生成完了: 新規タグ提案`);
 
-        this.engineBadgeEl.setText('✨ Gemini (System 2)');
+        this.engineBadgeEl.setText(`${providerIcon} ${providerLabel} (System 2)`);
         this.engineBadgeEl.className = 'st-tag-badge system2';
         this.engineBadgeEl.style.display = 'inline-flex';
       }
@@ -327,14 +332,14 @@ class SmartTaggingSettingTab extends PluginSettingTab {
     containerEl.createEl('h2', { text: 'Smart Tagging 設定' });
 
     // ----------------------------------------------------
-    // Section 1: SecretStorage (Smart Search 完全準拠)
+    // Section 1: 認証情報 & System 2 プロバイダー設定
     // ----------------------------------------------------
-    containerEl.createEl('h3', { text: '🔐 認証情報管理 (SecretStorage)' });
+    containerEl.createEl('h3', { text: '🔐 認証情報管理 & System 2 実行環境' });
     
     const secretDesc = containerEl.createEl('p', { cls: 'setting-item-description' });
-    secretDesc.setText('Obsidian の SecretStorage を使って API キーをセキュアに管理します。Vault 内のファイルに平文保存されず、OSのセキュアキーストアで安全に保護されます。');
+    secretDesc.setText('TypeSafe Jev および Google AI Studio の API キーは Obsidian の SecretStorage で安全に保護されます。会社環境では System 2 の実行環境を Google Cloud Vertex AI（ADC キーレス認証）に切り替えられます。');
 
-    // TypeSafe Jev API Key (SecretComponent)
+    // TypeSafe Jev API Key (SecretComponent - 変更なし)
     new Setting(containerEl)
       .setName('TypeSafe Jev API キー')
       .setDesc('Obsidian の SecretStorage から TypeSafe API キーを選択または安全に登録してください。')
@@ -347,34 +352,88 @@ class SmartTaggingSettingTab extends PluginSettingTab {
           })
       );
 
-    // Google Gemini API Key (SecretComponent)
+    // System 2 プロバイダー切替
     new Setting(containerEl)
-      .setName('Google Gemini API キー')
-      .setDesc('Obsidian の SecretStorage から Gemini API キー（AI Studio）を選択または安全に登録してください。')
-      .addComponent((el) =>
-        new SecretComponent(this.app, el)
-          .setValue(this.plugin.settings.geminiApiKey || '')
+      .setName('System 2 LLM 実行環境 (プロバイダー)')
+      .setDesc('Jev で適合タグがない場合のフォールバック先を、個人の Google AI Studio（API キー）か会社の Google Cloud Vertex AI（ADC キーレス認証）から選択します。')
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption('ai-studio', 'Google AI Studio（API キー - 個人 / 開発環境）')
+          .addOption('vertex-ai', 'Google Cloud Vertex AI（ADC / キーレス認証 - 企業環境）')
+          .setValue(this.plugin.settings.provider || 'ai-studio')
           .onChange(async (val) => {
-            this.plugin.settings.geminiApiKey = val ? val.trim() : '';
+            this.plugin.settings.provider = val;
             await this.plugin.saveSettings();
+            this.display();
           })
       );
+
+    const isVertex = this.plugin.settings.provider === 'vertex-ai';
+
+    if (isVertex) {
+      containerEl.createEl('h4', { text: '🏢 Google Cloud Vertex AI 設定 (System 2)' });
+
+      new Setting(containerEl)
+        .setName('GCP プロジェクト ID')
+        .setDesc('Google Cloud のプロジェクト ID を入力してください（例: my-company-ai-prod）。エンドポイントは global に固定されます。')
+        .addText((text) =>
+          text
+            .setPlaceholder('my-company-project-id')
+            .setValue(this.plugin.settings.vertexProjectId || '')
+            .onChange(async (val) => {
+              this.plugin.settings.vertexProjectId = val.trim();
+              await this.plugin.saveSettings();
+            })
+        );
+
+      const hintBox = containerEl.createDiv({ attr: { style: 'padding: 8px 12px; background: var(--background-secondary); border-left: 3px solid var(--interactive-accent); border-radius: var(--radius-s); font-size: 12px; margin-bottom: 16px;' } });
+      hintBox.createEl('strong', { text: 'ℹ️ ADC（Application Default Credentials）によるキーレス認証:' });
+      hintBox.createEl('p', {
+        text: '認証には `gcloud auth application-default print-access-token` が自動的に使用されます。API キーや JSON 鍵ファイルを配置せずに安全に利用できます。',
+        attr: { style: 'margin: 4px 0 0 0; color: var(--text-muted);' }
+      });
+    } else {
+      containerEl.createEl('h4', { text: '🏠 Google AI Studio 設定 (System 2)' });
+
+      // Google Gemini API Key (SecretComponent)
+      new Setting(containerEl)
+        .setName('Google Gemini API キー')
+        .setDesc('Obsidian の SecretStorage から Gemini API キー（AI Studio）を選択または安全に登録してください。')
+        .addComponent((el) =>
+          new SecretComponent(this.app, el)
+            .setValue(this.plugin.settings.geminiApiKey || '')
+            .onChange(async (val) => {
+              this.plugin.settings.geminiApiKey = val ? val.trim() : '';
+              await this.plugin.saveSettings();
+            })
+        );
+    }
 
     // 接続テストボタン
     new Setting(containerEl)
       .setName('API接続テスト')
-      .setDesc('SecretStorage から解決された API キーを使って、Jev および Gemini への接続確認を行います。')
+      .setDesc('Jev API キーおよび選択中の System 2 プロバイダー（AI Studio / Vertex AI ADC）の認証状態を確認します。')
       .addButton(btn => {
         btn.setButtonText('接続テスト実行').onClick(async () => {
           btn.setDisabled(true);
           btn.setButtonText('テスト中...');
           try {
             const jevKey = this.plugin.resolveApiKey(this.plugin.settings.jevApiKey);
-            const gemKey = this.plugin.resolveApiKey(this.plugin.settings.geminiApiKey);
+            let msg = jevKey ? '⚡ Jev API Key: 正常に解決されました\n' : '❌ Jev API Key: 未設定または空\n';
 
-            let msg = '';
-            msg += jevKey ? '⚡ Jev API Key: 正常に解決されました\n' : '❌ Jev API Key: 未設定または空\n';
-            msg += gemKey ? '✨ Gemini API Key: 正常に解決されました' : '❌ Gemini API Key: 未設定または空';
+            if (isVertex) {
+              const projectId = (this.plugin.settings.vertexProjectId || '').trim();
+              msg += projectId ? `🏢 GCP Project ID: ${projectId}\n` : '❌ GCP Project ID: 未設定\n';
+              try {
+                const token = await this.plugin.getGcloudAccessToken();
+                msg += token ? '🔑 Vertex AI (gcloud ADC): アクセストークン取得成功' : '❌ Vertex AI (gcloud ADC): トークンが空です';
+              } catch (err) {
+                msg += `❌ Vertex AI (gcloud ADC): ${err.message}`;
+              }
+            } else {
+              const gemKey = this.plugin.resolveApiKey(this.plugin.settings.geminiApiKey);
+              msg += gemKey ? '✨ Gemini API Key (AI Studio): 正常に解決されました' : '❌ Gemini API Key (AI Studio): 未設定または空';
+            }
             new Notice(msg, 6000);
           } finally {
             btn.setDisabled(false);
@@ -417,8 +476,8 @@ class SmartTaggingSettingTab extends PluginSettingTab {
       });
 
     new Setting(containerEl)
-      .setName('Gemini モデル (固定)')
-      .setDesc('System 2フォールバックには高速かつ軽量な Gemini 3.5 Flash Lite (gemini-3.5-flash-lite) が使用されます。');
+      .setName('System 2 モデル (固定)')
+      .setDesc('AI Studio / Vertex AI ともに高速かつ軽量な Gemini 3.5 Flash Lite (gemini-3.5-flash-lite) が固定で使用されます。');
 
     // ----------------------------------------------------
     // Section 3: First-Class タグカタログ管理
@@ -506,8 +565,10 @@ module.exports = class SmartTaggingPlugin extends Plugin {
   async loadPluginData() {
     const defaultData = {
       settings: {
+        provider: 'ai-studio',
         jevApiKey: '',
         geminiApiKey: '',
+        vertexProjectId: '',
         minProb: 0.05,
         maxTags: 5,
         geminiModel: 'gemini-3.5-flash-lite'
@@ -518,7 +579,7 @@ module.exports = class SmartTaggingPlugin extends Plugin {
 
     const loaded = await this.loadData();
     this.pluginData = Object.assign({}, defaultData, loaded);
-    this.settings = this.pluginData.settings || defaultData.settings;
+    this.settings = Object.assign({}, defaultData.settings, this.pluginData.settings || {});
     this.firstClassTags = Array.isArray(this.pluginData.firstClassTags) ? this.pluginData.firstClassTags : [];
   }
 
@@ -743,15 +804,34 @@ module.exports = class SmartTaggingPlugin extends Plugin {
   }
 
   // =========================================================================
-  // ✨ System 2: Google Gemini Flash 熟考推論 (Interactions API)
+  // 🔑 Google Cloud ADC アクセストークン取得 (Smart Search 準拠)
   // =========================================================================
-  async callGeminiFallback(metadata) {
-    const apiKey = this.resolveApiKey(this.settings.geminiApiKey);
-    if (!apiKey) {
-      throw new Error('Google Gemini APIキーが設定されていません。プラグイン設定画面で SecretStorage から設定してください。');
-    }
+  async getGcloudAccessToken() {
+    return new Promise((resolve, reject) => {
+      const isWin = process.platform === 'win32';
+      const gcloudBin = isWin ? 'gcloud.cmd' : 'gcloud';
 
-    const prompt = `あなたはZettelkastenおよびテクニカルナレッジベースのタクソノミー設計のエキスパートです。
+      // 1. application-default (サービスアカウント偽装が反映される)
+      cp.exec(`${gcloudBin} auth application-default print-access-token`, { windowsHide: true }, (err, stdout) => {
+        if (!err && stdout && stdout.trim()) {
+          return resolve(stdout.trim());
+        }
+        // 2. フォールバック: 標準 gcloud auth
+        cp.exec(`${gcloudBin} auth print-access-token`, { windowsHide: true }, (err2, stdout2) => {
+          if (!err2 && stdout2 && stdout2.trim()) {
+            return resolve(stdout2.trim());
+          }
+          reject(new Error(`Google Cloud トークンの取得に失敗しました (gcloud CLI): ${err ? err.message : 'Unknown error'}`));
+        });
+      });
+    });
+  }
+
+  // =========================================================================
+  // ✨ System 2: Google Gemini / Vertex AI 熟考推論 (gemini-3.5-flash-lite 固定)
+  // =========================================================================
+  buildFallbackPrompt(metadata) {
+    return `あなたはZettelkastenおよびテクニカルナレッジベースのタクソノミー設計のエキスパートです。
 以下のノートのメタデータと本文抜粋を分析し、最適なタグを1〜3個提案してください。
 
 【厳守ルール】
@@ -766,6 +846,34 @@ ${metadata.url ? `URL: ${metadata.url}` : ''}
 ${metadata.headings.length ? `見出し:\n${metadata.headings.map(h => `- ${h}`).join('\n')}` : ''}
 本文抜粋:
 ${metadata.excerpt}`;
+  }
+
+  parseFallbackTags(rawText) {
+    const cleanedText = (rawText || '').replace(/```(?:json)?/g, '').replace(/```/g, '').trim();
+    try {
+      const parsed = JSON.parse(cleanedText);
+      return Array.isArray(parsed.tags) ? parsed.tags : [];
+    } catch (e) {
+      console.warn('[SmartTagging] Failed to parse System 2 response JSON:', rawText);
+      return ['GeneralTech'];
+    }
+  }
+
+  async callGeminiFallback(metadata) {
+    const prompt = this.buildFallbackPrompt(metadata);
+    const provider = this.settings.provider || 'ai-studio';
+
+    if (provider === 'vertex-ai') {
+      return await this.callVertexAI(prompt);
+    }
+    return await this.callGeminiAIStudio(prompt);
+  }
+
+  async callGeminiAIStudio(prompt) {
+    const apiKey = this.resolveApiKey(this.settings.geminiApiKey);
+    if (!apiKey) {
+      throw new Error('Google Gemini APIキーが設定されていません。プラグイン設定画面で SecretStorage から設定してください。');
+    }
 
     const url = 'https://generativelanguage.googleapis.com/v1beta/interactions';
     const response = await requestUrl({
@@ -800,15 +908,56 @@ ${metadata.excerpt}`;
       rawText = typeof resJson.output === 'string' ? resJson.output : JSON.stringify(resJson.output);
     }
 
-    // Markdownコードブロック（```json ... ```）の除去
-    const cleanedText = rawText.replace(/```(?:json)?/g, '').replace(/```/g, '').trim();
-    try {
-      const parsed = JSON.parse(cleanedText);
-      return Array.isArray(parsed.tags) ? parsed.tags : [];
-    } catch (e) {
-      console.warn('[SmartTagging] Failed to parse Gemini response JSON:', rawText);
-      return ['GeneralTech'];
+    return this.parseFallbackTags(rawText);
+  }
+
+  async callVertexAI(prompt) {
+    const projectId = (this.settings.vertexProjectId || '').trim();
+    if (!projectId) {
+      throw new Error('GCP プロジェクト ID が設定されていません。プラグイン設定画面で入力してください。');
     }
+
+    const token = await this.getGcloudAccessToken();
+    const model = 'gemini-3.5-flash-lite';
+    const url = `https://aiplatform.googleapis.com/v1/projects/${projectId}/locations/global/publishers/google/models/${model}:generateContent`;
+
+    const requestBody = {
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: prompt }]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.2,
+        topP: 0.8,
+        responseMimeType: 'application/json'
+      }
+    };
+
+    const response = await requestUrl({
+      url: url,
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(requestBody)
+    });
+
+    if (response.status >= 400) {
+      throw new Error(`Vertex AI エラー (${response.status}): ${response.text}`);
+    }
+
+    const data = response.json;
+    let rawText = '';
+    if (data.candidates && data.candidates.length > 0 && data.candidates[0].content && data.candidates[0].content.parts) {
+      for (const part of data.candidates[0].content.parts) {
+        if (part.text) rawText += part.text + '\n';
+      }
+    }
+
+    return this.parseFallbackTags(rawText);
   }
 
   onunload() {
