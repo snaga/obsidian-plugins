@@ -567,6 +567,7 @@ module.exports = class SmartTaggingPlugin extends Plugin {
       settings: {
         provider: 'ai-studio',
         jevApiKey: '',
+        jevModel: 'jev-1.16.0',
         geminiApiKey: '',
         vertexProjectId: '',
         minProb: 0.05,
@@ -701,7 +702,7 @@ module.exports = class SmartTaggingPlugin extends Plugin {
     }
 
     const payload = {
-      model: 'jev-latest',
+      model: this.settings.jevModel || 'jev-1.16.0',
       state: stateText,
       questions: {
         tag: {
